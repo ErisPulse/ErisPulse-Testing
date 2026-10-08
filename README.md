@@ -28,13 +28,11 @@
 
 ### Install
 
-> **Not yet on PyPI** — this package will be published alongside ErisPulse 2.9. Until then, install locally:
->
-> ```bash
-> pip install -e /path/to/ErisPulse-Testing
-> ```
->
-> **Version requirements**: core features (TestBot, deterministic dispatch, reply assertions, `wait_reply` simulation, module loading) work with `ErisPulse>=2.8.5`, including the latest stable release on PyPI. Advanced features (dispatch trace, `patch_dependency`, middleware-veto observation, `cooldown=`/`args=` command kwargs) require `ErisPulse>=2.9.0-dev` — they degrade with a clear error on older versions.
+```bash
+pip install ErisPulse-Testing
+```
+
+**Version requirements**: core features (TestBot, deterministic dispatch, reply assertions, `wait_reply` simulation, module loading) work with `ErisPulse>=2.8.5`, including the latest stable release on PyPI. Advanced features (dispatch trace, `patch_dependency`, middleware-veto observation, `cooldown=`/`args=` command kwargs) require `ErisPulse>=2.9.0-dev` — they degrade with a clear error on older versions.
 
 ### Quick start
 
@@ -91,13 +89,11 @@ See the [简体中文](#简体中文) section below, and the [docs](docs/en/READ
 
 ### 安装
 
-> **暂未发布 PyPI**——本包将随 ErisPulse 2.9 正式发包，当前请本地安装：
->
-> ```bash
-> pip install -e /path/to/ErisPulse-Testing
-> ```
->
-> **版本要求**：核心功能（TestBot、dispatch 免 sleep drain、出站断言、`wait_reply` 模拟、模块加载）兼容 `ErisPulse>=2.8.5`（含 PyPI 最新稳定版），可直接用于 CI/CD；高级功能（分发决策链、`patch_dependency`、中间件否决观测、命令 `cooldown=` / `args=` 参数）需 `ErisPulse>=2.9.0-dev`，旧版本上自动降级并给出明确报错（`DispatchTrace.available` 为 False）。
+```bash
+pip install ErisPulse-Testing
+```
+
+**版本要求**：核心功能（TestBot、dispatch 免 sleep drain、出站断言、`wait_reply` 模拟、模块加载）兼容 `ErisPulse>=2.8.5`（含 PyPI 最新稳定版），可直接用于 CI/CD；高级功能（分发决策链、`patch_dependency`、中间件否决观测、命令 `cooldown=` / `args=` 参数）需 `ErisPulse>=2.9.0-dev`，旧版本上自动降级并给出明确报错（`DispatchTrace.available` 为 False）。
 
 ### 快速开始
 
