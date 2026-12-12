@@ -3,6 +3,7 @@
 
 覆盖入口点注册、类属性元信息、声明式配置 schema、动作声明与 call_api
 行为一致性、OneBot12 事件转换不变量，以及 2.13 文件/媒体分层语义。
+实例化按 SDK AdapterManager 注入契约执行。
 全部探针离线运行：出站经 :class:`OutboundGuard` 阻断并记录。
 """
 
@@ -725,9 +726,13 @@ async def assert_adapter_contract(
     else:
         # 类或入口点名 / 导入路径字符串：均以解析出的组件类实例化
         try:
-            instance = _instantiate_adapter(cls)
+            instance = _instantiate_adapter(report, cls)
         except Exception as e:
             report.record("instance.create", False, f"实例化抛出 {type(e).__name__}: {e}")
+            report.raise_for_failures()
+            return report
+        if instance is None:
+            # 无法按 SDK 注入契约构造：instance.create 已记 skip，实例级探测不可执行
             report.raise_for_failures()
             return report
     report.record(
@@ -783,12 +788,39 @@ async def _shutdown_adapter(instance: Any) -> None:
         pass
 
 
-def _instantiate_adapter(cls: type) -> Any:
-    """无参实例化适配器；构造函数需要位置参数时回退 ``cls(None)``"""
+def _instantiate_adapter(report: ContractReport, cls: type) -> Any | None:
+    """
+    按 SDK AdapterManager.register 契约实例化适配器
+
+    ``__init__`` 除 self 外有参数时注入 SDK 单例，无参数时无参构造。
+    签名不可内省或 SDK 单例不可导入时记录 ``instance.create`` skip 并返回 None。
+
+    :return: 适配器实例；无法按契约构造时为 None
+    """
     try:
+        params = [
+            parameter
+            for parameter in inspect.signature(cls.__init__).parameters.values()
+            if parameter.name != "self"
+        ]
+    except (TypeError, ValueError) as e:
+        report.skip(
+            "instance.create",
+            f"无法内省 {cls.__name__}.__init__ 签名（{type(e).__name__}: {e}），"
+            "跳过实例级探测",
+        )
+        return None
+    if not params:
         return cls()
-    except TypeError:
-        return cls(None)
+    try:
+        from ErisPulse import sdk as sdk_singleton
+    except Exception as e:
+        report.skip(
+            "instance.create",
+            f"无法导入 SDK 单例（{type(e).__name__}: {e}），跳过实例级探测",
+        )
+        return None
+    return cls(sdk_singleton)
 
 
 def _cancel_new_tasks(before: set[asyncio.Task]) -> None:

@@ -154,6 +154,42 @@ async def test_good_adapter_with_raw_events(fake_adapter_entry_points):
     assert report.ok
 
 
+async def test_sdk_required_constructor_gets_singleton_injected(fake_adapter_entry_points):
+    """__init__ 需要参数时按 AdapterManager 契约注入 SDK 单例"""
+    from ErisPulse import sdk as sdk_singleton
+
+    class SdkRequired(GoodAdapter):
+        _platform = "sdkreq"
+        injected: Any = None
+
+        def __init__(self, sdk):
+            type(self).injected = sdk
+            super().__init__(sdk)
+
+    fake_adapter_entry_points({"sdkreq": SdkRequired})
+    report = await assert_adapter_contract(SdkRequired)
+    assert report.ok
+    assert SdkRequired.injected is sdk_singleton
+
+
+async def test_no_arg_constructor_instantiated_bare(fake_adapter_entry_points):
+    """__init__ 无参数时无参构造，不注入 SDK"""
+
+    class BareAdapter(GoodAdapter):
+        _platform = "bare"
+        constructed = False
+
+        def __init__(self):
+            type(self).constructed = True
+            super().__init__()
+            self.convert = GoodConverter("bare").convert
+
+    fake_adapter_entry_points({"bare": BareAdapter})
+    report = await assert_adapter_contract(BareAdapter)
+    assert report.ok
+    assert BareAdapter.constructed
+
+
 def test_declared_but_unimplemented_is_reported(fake_adapter_entry_points):
     """声明 get_user_info 但 call_api 回 10002 -> 失败并给出动作名"""
 
