@@ -41,5 +41,8 @@ jobs:
           pip install -e "$RUNNER_TEMP/ErisPulse"
           pip install -e .
 
+      - name: Install scaffold build backend
+        run: python -m pip install hatchling
+
       - name: Run tests
         run: python -m pytest -q
