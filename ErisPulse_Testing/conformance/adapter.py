@@ -3,7 +3,8 @@
 
 覆盖入口点注册、类属性元信息、声明式配置 schema、动作声明与 call_api
 行为一致性、OneBot12 事件转换不变量，以及 2.13 文件/媒体分层语义。
-实例化按 SDK AdapterManager 注入契约执行。
+实例化按 SDK AdapterManager 注入契约执行；未知码归一化映射经
+``ERROR_CODE_NORMALIZATION`` 类属性声明并逐项校验。
 全部探针离线运行：出站经 :class:`OutboundGuard` 阻断并记录。
 """
 
@@ -78,6 +79,7 @@ FILE_ACTIONS = frozenset(
 )
 CALL_TIMEOUT = 3.0
 _OUTBOUND_PROBE_CODE = 49001
+NORMALIZATION_ATTR = "ERROR_CODE_NORMALIZATION"
 _DUMMY_PARAMS: dict[str, Any] = {
     "user_id": "1",
     "group_id": "1",
@@ -107,6 +109,17 @@ def _retcode(result: Any) -> int | None:
     """提取标准响应 retcode（非 dict 或无 retcode 时为 None）"""
     if isinstance(result, dict) and isinstance(result.get("retcode"), int):
         return result["retcode"]
+    return None
+
+
+def _code_int(value: Any) -> int | None:
+    """整数或十进制数字串 → int；其他类型返回 None"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isdigit():
+        return int(value)
     return None
 
 
@@ -388,9 +401,18 @@ def _raw_ob12_implemented(instance: Any) -> bool:
 
 
 async def _check_failure_passthrough(
-    report: ContractReport, instance: Any, declared: list[str], platform: str
+    report: ContractReport,
+    instance: Any,
+    declared: list[str],
+    platform: str,
+    normalization: dict[int, int] | None = None,
 ) -> None:
-    """平台失败原始码透传（出站桩优先，normalize 钩子回退）"""
+    """平台失败原始码透传（出站桩优先，normalize 钩子回退；声明归一化的码按声明断言）"""
+    expected = _OUTBOUND_PROBE_CODE
+    note = ""
+    if normalization and _OUTBOUND_PROBE_CODE in normalization:
+        expected = normalization[_OUTBOUND_PROBE_CODE]
+        note = f"（适配器声明归一化为 {expected}）"
     candidates = [
         action
         for action in declared
@@ -421,8 +443,8 @@ async def _check_failure_passthrough(
         code = _retcode(result)
         report.record(
             "actions.failure_passthrough",
-            code == _OUTBOUND_PROBE_CODE,
-            f"{action}: 平台原始码 {_OUTBOUND_PROBE_CODE} -> 返回 retcode={code}",
+            code == expected,
+            f"{action}: 平台原始码 {_OUTBOUND_PROBE_CODE} -> 返回 retcode={code}{note}",
         )
         return
 
@@ -447,8 +469,8 @@ async def _check_failure_passthrough(
     code = _retcode(result)
     report.record(
         "actions.failure_passthrough",
-        code == _OUTBOUND_PROBE_CODE,
-        f"normalize 钩子将平台原始码 {_OUTBOUND_PROBE_CODE} 映射为 retcode={code}",
+        code == expected,
+        f"normalize 钩子将平台原始码 {_OUTBOUND_PROBE_CODE} 映射为 retcode={code}{note}",
     )
 
 
@@ -465,6 +487,69 @@ def _find_normalizer(instance: Any) -> Callable[..., Any] | None:
             if len(signature.parameters) >= 1:
                 return method
     return None
+
+
+def _check_error_code_normalization(
+    report: ContractReport, instance: Any
+) -> dict[int, int] | None:
+    """
+    读取并校验适配器声明的错误码归一化映射
+
+    ``ERROR_CODE_NORMALIZATION`` 声明平台码 → 归一化码；声明项在未知码探测中
+    豁免透传要求。暴露 normalize 钩子时逐项验证声明与钩子行为一致。
+
+    :return: 归一化映射 ``{平台码: 归一化码}``；未声明或声明非法时为 None
+    """
+    declared = getattr(instance, NORMALIZATION_ATTR, None)
+    if declared is None:
+        report.skip(
+            "actions.error_code_normalization",
+            f"未声明 {NORMALIZATION_ATTR}；未知平台码须原样透传",
+        )
+        return None
+    if not isinstance(declared, dict):
+        report.record(
+            "actions.error_code_normalization",
+            False,
+            f"{NORMALIZATION_ATTR} 必须为 dict[int, int]，实际 {type(declared).__name__}",
+        )
+        return None
+    mapping: dict[int, int] = {}
+    problems: list[str] = []
+    for key, value in declared.items():
+        source = _code_int(key)
+        target = _code_int(value)
+        if source is None or target is None:
+            problems.append(f"非整数键值 {key!r} -> {value!r}")
+            continue
+        mapping[source] = target
+    if not mapping and not problems:
+        problems.append("映射表为空")
+    normalizer = _find_normalizer(instance) if not problems else None
+    if normalizer is not None:
+        for source, target in sorted(mapping.items()):
+            try:
+                result = normalizer(
+                    {"code": source, "retcode": source, "message": "probe"}, 200
+                )
+            except Exception as e:
+                problems.append(
+                    f"{source}: normalize 钩子抛出 {type(e).__name__}: {e}"
+                )
+                continue
+            actual = _retcode(result)
+            if actual != target:
+                problems.append(
+                    f"{source}: 声明归一化为 {target}，normalize 钩子返回 {actual}"
+                )
+    if problems:
+        report.record("actions.error_code_normalization", False, "; ".join(problems))
+        return None
+    detail = f"declared {mapping}"
+    if normalizer is not None:
+        detail += "；normalize 钩子逐项一致"
+    report.record("actions.error_code_normalization", True, detail)
+    return mapping
 
 
 async def _check_conversion(
@@ -747,6 +832,7 @@ async def assert_adapter_contract(
 
     task_before = set(asyncio.all_tasks())
     try:
+        normalization = _check_error_code_normalization(report, instance)
         declared = await _declared_actions(report, instance)
         if declared is not None:
             # 平台扩展动作以 ``<platform>.<name>`` 命名，不属 OneBot12 标准动作集
@@ -767,7 +853,9 @@ async def assert_adapter_contract(
             await _check_declared_actions(report, instance, declared)
             await _check_undeclared_actions(report, instance, declared)
             await _check_send_message(report, instance, declared)
-            await _check_failure_passthrough(report, instance, declared, platform)
+            await _check_failure_passthrough(
+                report, instance, declared, platform, normalization
+            )
             await _check_file_contract(report, instance, declared)
         await _check_conversion(report, instance, raw_events)
     finally:
