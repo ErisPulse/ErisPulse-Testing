@@ -38,6 +38,8 @@ def _has_module(name: str) -> bool:
 
 HAS_DISPATCH_TRACE = _has_module("ErisPulse.Core.Event.trace")
 HAS_DI = _has_module("ErisPulse.Core.di")
+# 框架文件模型（ep: file_id / FileManager / [ErisPulse.file] 配置节）为 2.13 起
+HAS_FILE_MODEL = _has_module("ErisPulse.Core.file")
 
 
 @cache

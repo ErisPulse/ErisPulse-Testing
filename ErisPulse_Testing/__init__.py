@@ -10,6 +10,11 @@ TestBot、测试事件工厂、MockAdapter 出站捕获与断言面（RFC EPRFC-
 """
 
 from .bot import TestBot
+from .conformance import (
+    ContractReport,
+    assert_adapter_contract,
+    assert_module_contract,
+)
 from .events import (
     create_command_event,
     create_message_event,
@@ -22,10 +27,13 @@ from .replies import SentMessage
 from .trace import DispatchTrace
 
 __all__ = [
+    "ContractReport",
     "DispatchTrace",
     "MockAdapter",
     "SentMessage",
     "TestBot",
+    "assert_adapter_contract",
+    "assert_module_contract",
     "create_command_event",
     "create_message_event",
     "create_meta_event",
