@@ -154,6 +154,90 @@ async def test_good_adapter_with_raw_events(fake_adapter_entry_points):
     assert report.ok
 
 
+async def test_sdk_required_constructor_gets_singleton_injected(fake_adapter_entry_points):
+    """__init__ 需要参数时按 AdapterManager 契约注入 SDK 单例"""
+    from ErisPulse import sdk as sdk_singleton
+
+    class SdkRequired(GoodAdapter):
+        _platform = "sdkreq"
+        injected: Any = None
+
+        def __init__(self, sdk):
+            type(self).injected = sdk
+            super().__init__(sdk)
+
+    fake_adapter_entry_points({"sdkreq": SdkRequired})
+    report = await assert_adapter_contract(SdkRequired)
+    assert report.ok
+    assert SdkRequired.injected is sdk_singleton
+
+
+async def test_no_arg_constructor_instantiated_bare(fake_adapter_entry_points):
+    """__init__ 无参数时无参构造，不注入 SDK"""
+
+    class BareAdapter(GoodAdapter):
+        _platform = "bare"
+        constructed = False
+
+        def __init__(self):
+            type(self).constructed = True
+            super().__init__()
+            self.convert = GoodConverter("bare").convert
+
+    fake_adapter_entry_points({"bare": BareAdapter})
+    report = await assert_adapter_contract(BareAdapter)
+    assert report.ok
+    assert BareAdapter.constructed
+
+
+def _make_normalizing_adapter(name: str, normalization: Any = None) -> type:
+    """构造把未知码 49001 归一化为 34100 的假适配器"""
+
+    class NormalizingAdapter(GoodAdapter):
+        _platform = name
+
+        def _normalize_api_result(self, raw: Any, status_code: int = 0) -> dict:
+            code = raw.get("code", 0) if isinstance(raw, dict) else 0
+            return self.make_error(retcode=34100, message=str(code), raw=raw)
+
+    if normalization is not None:
+        NormalizingAdapter.ERROR_CODE_NORMALIZATION = normalization
+    return NormalizingAdapter
+
+
+def test_undeclared_normalization_is_reported(fake_adapter_entry_points):
+    """未声明 ERROR_CODE_NORMALIZATION 的归一化仍判失败（白名单须显式声明）"""
+    adapter = _make_normalizing_adapter("undeclared_norm")
+    fake_adapter_entry_points({"undeclared_norm": adapter})
+    with pytest.raises(AssertionError) as caught:
+        asyncio.run(assert_adapter_contract(adapter))
+    message = str(caught.value)
+    assert "actions.failure_passthrough" in message
+    assert "34100" in message
+
+
+async def test_declared_normalization_is_exempt_and_verified(fake_adapter_entry_points):
+    """声明的归一化映射豁免未知码透传，且声明与 normalize 钩子逐项一致"""
+    adapter = _make_normalizing_adapter("declared_norm", {"49001": 34100})
+    fake_adapter_entry_points({"declared_norm": adapter})
+    report = await assert_adapter_contract(adapter)
+    assert report.ok
+    passed = {item.name for item in report.checks if item.status == "pass"}
+    assert "actions.error_code_normalization" in passed
+    assert "actions.failure_passthrough" in passed
+
+
+def test_malformed_normalization_is_reported(fake_adapter_entry_points):
+    """归一化声明形态非法 -> 失败且不作豁免"""
+    adapter = _make_normalizing_adapter("bad_norm", {"unknown": "error"})
+    fake_adapter_entry_points({"bad_norm": adapter})
+    with pytest.raises(AssertionError) as caught:
+        asyncio.run(assert_adapter_contract(adapter))
+    message = str(caught.value)
+    assert "actions.error_code_normalization" in message
+    assert "actions.failure_passthrough" in message
+
+
 def test_declared_but_unimplemented_is_reported(fake_adapter_entry_points):
     """声明 get_user_info 但 call_api 回 10002 -> 失败并给出动作名"""
 
