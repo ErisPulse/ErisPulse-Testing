@@ -16,6 +16,10 @@ from __future__ import annotations
 import pytest
 
 from .bot import TestBot
+from .conformance import (
+    assert_adapter_contract,
+    assert_module_contract,
+)
 
 
 @pytest.fixture
@@ -54,3 +58,15 @@ def make_testbot():
                 asyncio.get_event_loop().run_until_complete(bot.shutdown())
             except Exception:
                 pass
+
+
+@pytest.fixture
+def adapter_contract():
+    """适配器契约断言函数（可选使用，不改变 pytest 配置）"""
+    return assert_adapter_contract
+
+
+@pytest.fixture
+def module_contract():
+    """模块契约断言函数（可选使用，不改变 pytest 配置）"""
+    return assert_module_contract
