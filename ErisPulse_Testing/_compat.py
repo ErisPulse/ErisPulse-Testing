@@ -24,6 +24,7 @@ from __future__ import annotations
 import importlib.util
 import inspect
 from functools import cache
+from typing import Any
 
 EP29_REQUIRED = "2.9.0-dev"
 
@@ -90,3 +91,58 @@ def require_ep29(feature: str) -> None:
         f"{feature} 需要 ErisPulse>={EP29_REQUIRED}，当前安装版本为 {sdk_version()}。"
         f"核心测试功能（dispatch / 出站断言 / wait_reply / 模块加载）在当前版本仍可使用。"
     )
+
+
+# ---- CLI 扩展与脚手架类目探测（2.13 起） ----
+
+
+@cache
+def _create_parser() -> Any | None:
+    """解析 epsdk create 的参数定义；命令不可导入时为 None"""
+    try:
+        from argparse import ArgumentParser
+
+        from ErisPulse.CLI.commands.create import CreateCommand
+
+        parser = ArgumentParser()
+        CreateCommand().add_arguments(parser)
+    except Exception:
+        return None
+    return parser
+
+
+@cache
+def create_types() -> frozenset[str]:
+    """
+    epsdk create 支持的脚手架类目
+
+    2.13 起为 module / adapter / cli / driver（+ pack）；更早版本仅
+    module / adapter / pack。
+
+    :return: 类目名集合；create 命令不可用时为空集合
+    """
+    parser = _create_parser()
+    if parser is None:
+        return frozenset()
+    for action in parser._actions:
+        if action.dest == "create_type":
+            return frozenset(action.choices or ())
+    return frozenset()
+
+
+@cache
+def has_driver_category_option() -> bool:
+    """epsdk create 是否支持 ``--driver-category``（2.13 起）"""
+    parser = _create_parser()
+    return parser is not None and any(
+        action.dest == "driver_category" for action in parser._actions
+    )
+
+
+def has_cli_command_entry_points() -> bool:
+    """当前 SDK 的 epsdk 是否经 erispulse.cli.commands 入口点发现外部命令（2.13 起）"""
+    try:
+        from ErisPulse.CLI.cli import CLI
+    except Exception:
+        return False
+    return hasattr(CLI, "_discover_external_commands")
