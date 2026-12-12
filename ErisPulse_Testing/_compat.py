@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
-from functools import lru_cache
+from functools import cache
 
 EP29_REQUIRED = "2.9.0-dev"
 
@@ -40,7 +40,7 @@ HAS_DISPATCH_TRACE = _has_module("ErisPulse.Core.Event.trace")
 HAS_DI = _has_module("ErisPulse.Core.di")
 
 
-@lru_cache(maxsize=None)
+@cache
 def has_command_decorator_kwarg(name: str) -> bool:
     """
     命令注册装饰器是否支持指定参数（``args`` / ``cooldown`` 等，2.9.0-dev 起）
@@ -57,7 +57,7 @@ def has_command_decorator_kwarg(name: str) -> bool:
     return name in params
 
 
-@lru_cache(maxsize=None)
+@cache
 def has_event_veto() -> bool:
     """中间件 False 否决契约（adapter.event.blocked，2.9.0-dev 起）是否存在"""
     try:
