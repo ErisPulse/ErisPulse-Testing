@@ -247,6 +247,13 @@ def test_unregistered_adapter_without_requirement(fake_adapter_entry_points):
     assert report.ok
 
 
+async def test_entry_point_name_target_passes(fake_adapter_entry_points):
+    """以入口点名调用时按解析出的组件类实例化"""
+    fake_adapter_entry_points({"good": GoodAdapter})
+    report = await assert_adapter_contract("good")
+    assert report.ok
+
+
 async def test_invalid_config_schema_is_reported(fake_adapter_entry_points):
     """ConfigClass schema 生成失败 -> 失败"""
 
@@ -396,3 +403,23 @@ def test_unregistered_module_without_requirement(fake_module_entry_points):
         assert_module_contract(GoodModule, require_entry_point=False)
     )
     assert report.ok
+
+
+async def test_module_class_attributes_fill_meta(fake_module_entry_points):
+    """get_meta 未声明的字段可由类属性补齐"""
+
+    class AttrMetaModule(GoodModule):
+        name = "AttrMetaModule"
+        version = "1.0.0"
+        description = "class attribute meta"
+        author = "test"
+        min_sdk_version = "2.8.5"
+
+        @staticmethod
+        def get_meta() -> ModuleMeta:
+            return ModuleMeta(name="AttrMetaModule")
+
+    fake_module_entry_points({"AttrMetaModule": AttrMetaModule})
+    report = await assert_module_contract(AttrMetaModule)
+    assert report.ok
+    assert not any(item.name == "meta.fields" and item.status == "fail" for item in report.checks)

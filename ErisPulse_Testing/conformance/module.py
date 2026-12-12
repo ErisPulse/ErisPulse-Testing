@@ -219,12 +219,15 @@ def _check_meta(report: ContractReport, cls: type) -> dict[str, Any]:
         report.record("meta.fields", False, "get_meta() 返回空元信息")
         return data
     missing = [
-        field for field in _META_FIELDS if not _meta_value_present(data.get(field))
+        field
+        for field in _META_FIELDS
+        if not _meta_value_present(data.get(field))
+        and not _meta_value_present(getattr(cls, field, None))
     ]
     report.record(
         "meta.fields",
         not missing,
-        f"ModuleMeta 缺少必填字段: {missing}",
+        f"ModuleMeta 缺少必填字段（get_meta 与类属性均未声明）: {missing}",
     )
     return data
 

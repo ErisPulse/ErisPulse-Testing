@@ -226,16 +226,21 @@ async def _check_meta_actions(
 async def _check_declared_actions(
     report: ContractReport, instance: Any, declared: list[str]
 ) -> None:
-    """声明的非元动作必须被 call_api 识别（不得直接回 10002）"""
+    """声明的非元动作必须被 Api DSL 或 raw call_api 识别（不得直接回 10002）"""
     offenders: list[str] = []
     for action in declared:
         if action in META_ACTIONS or action == "send_message":
             continue
+        api_verdict = await _probe_api_method(instance, action)
+        if api_verdict is None:
+            # 账户未配置等本地前置校验：动作已被识别，出站前中止
+            continue
+        if api_verdict:
+            continue
         with OutboundGuard() as guard:
             try:
-                result = await _call_api(instance, action)
+                result = await _call_api(instance, action, **_DUMMY_PARAMS)
             except ValueError:
-                # 账户未配置等本地前置校验：动作已被识别，出站前中止
                 continue
             except Exception as e:
                 offenders.append(f"{action}: {type(e).__name__}: {e}")
@@ -245,7 +250,7 @@ async def _check_declared_actions(
             offenders.append(f"{action}: {problem}")
             continue
         if _retcode(result) == 10002:
-            offenders.append(f"{action}: declared but call_api returned 10002")
+            offenders.append(f"{action}: declared but Api / call_api both returned 10002")
         elif not guard.triggered and _retcode(result) != 0:
             # 本地参数校验错误（10001/10003/10004 等）同样证明动作已接线
             continue
@@ -256,16 +261,59 @@ async def _check_declared_actions(
     )
 
 
+def _dummy_kwargs(method: Any) -> dict[str, Any]:
+    """按方法签名构造占位实参（未知名称回退字符串 "1"）"""
+    try:
+        signature = inspect.signature(method)
+    except (TypeError, ValueError):
+        return {}
+    kwargs: dict[str, Any] = {}
+    for name, parameter in signature.parameters.items():
+        if name in ("self", "cls"):
+            continue
+        if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
+            continue
+        kwargs[name] = _DUMMY_PARAMS.get(name, "1")
+    return kwargs
+
+
+async def _probe_api_method(instance: Any, action: str) -> bool | None:
+    """
+    经 Api DSL 探测声明动作是否已实现
+
+    :return: True=已应答（retcode != 10002）；False=未实现或方法缺失；
+        None=本地前置校验（ValueError）中止，视为已接线
+    """
+    method = getattr(instance.Api, action, None)
+    if not callable(method):
+        return False
+    try:
+        with OutboundGuard():
+            result = await asyncio.wait_for(method(**_dummy_kwargs(method)), timeout=CALL_TIMEOUT)
+    except ValueError:
+        return None
+    except Exception:
+        return False
+    problem = _result_problem(result)
+    if problem:
+        return False
+    return _retcode(result) != 10002
+
+
 async def _check_undeclared_actions(
     report: ContractReport, instance: Any, declared: list[str]
 ) -> None:
     """未声明的标准动作必须本地返回 10002，且不得出站"""
     offenders: list[str] = []
+    account_gated: list[str] = []
     declared_set = set(declared)
     for action in sorted(STANDARD_ACTIONS - declared_set - {"send_message"}):
         with OutboundGuard() as guard:
             try:
                 result = await _call_api(instance, action)
+            except ValueError as e:
+                account_gated.append(f"{action}: {e}")
+                continue
             except Exception as e:
                 offenders.append(f"{action}: raised {type(e).__name__}: {e}")
                 continue
@@ -275,6 +323,11 @@ async def _check_undeclared_actions(
         code = _retcode(result)
         if code != 10002:
             offenders.append(f"{action}: expected retcode 10002, got {code}")
+    if account_gated:
+        offenders.append(
+            f"{len(account_gated)} undeclared action(s) raised before local 10002 "
+            f"(account not configured?): {account_gated[:3]}"
+        )
     report.record(
         "actions.undeclared_return_10002",
         not offenders,
@@ -289,15 +342,26 @@ async def _check_send_message(report: ContractReport, instance: Any, declared: l
             "actions.send_message",
             "send_message 经 Send DSL，call_api 一致性由 Raw_ob12 契约覆盖",
         )
-    else:
-        with OutboundGuard() as guard:
-            result = await _call_api(instance, "send_message")
-        code = _retcode(result)
+        return
+    error: BaseException | None = None
+    with OutboundGuard() as guard:
+        try:
+            result = await _call_api(instance, "send_message", **_DUMMY_PARAMS)
+        except Exception as e:
+            error = e
+    if error is not None:
         report.record(
             "actions.send_message_undeclared",
-            code == 10002 and not guard.triggered,
-            f"未声明 send_message 时应回 10002 且不出站，实际 retcode={code}, outbound={guard.summary}",
+            False,
+            f"call_api('send_message') 抛出 {type(error).__name__}: {error}，应本地返回 10002",
         )
+        return
+    code = _retcode(result)
+    report.record(
+        "actions.send_message_undeclared",
+        code == 10002 and not guard.triggered,
+        f"未声明 send_message 时应回 10002 且不出站，实际 retcode={code}, outbound={guard.summary}",
+    )
 
 
 def _send_class(instance: Any) -> type | None:
@@ -648,14 +712,7 @@ async def assert_adapter_contract(
 
     if isinstance(adapter_cls, BaseAdapter):
         instance = adapter_cls
-    elif isinstance(adapter_cls, type):
-        try:
-            instance = _instantiate_adapter(cls)
-        except Exception as e:
-            report.record("instance.create", False, f"实例化抛出 {type(e).__name__}: {e}")
-            report.raise_for_failures()
-            return report
-    elif callable(adapter_cls):
+    elif callable(adapter_cls) and not isinstance(adapter_cls, type):
         try:
             instance = adapter_cls()
         except Exception as e:
@@ -663,7 +720,13 @@ async def assert_adapter_contract(
             report.raise_for_failures()
             return report
     else:
-        instance = adapter_cls
+        # 类或入口点名 / 导入路径字符串：均以解析出的组件类实例化
+        try:
+            instance = _instantiate_adapter(cls)
+        except Exception as e:
+            report.record("instance.create", False, f"实例化抛出 {type(e).__name__}: {e}")
+            report.raise_for_failures()
+            return report
     report.record(
         "instance.create",
         isinstance(instance, BaseAdapter),
@@ -678,7 +741,10 @@ async def assert_adapter_contract(
     try:
         declared = await _declared_actions(report, instance)
         if declared is not None:
-            unknown = sorted(set(declared) - KNOWN_ACTION_NAMES)
+            # 平台扩展动作以 ``<platform>.<name>`` 命名，不属 OneBot12 标准动作集
+            unknown = sorted(
+                name for name in set(declared) - KNOWN_ACTION_NAMES if "." not in name
+            )
             report.record(
                 "actions.names_known",
                 not unknown,
@@ -697,9 +763,21 @@ async def assert_adapter_contract(
             await _check_file_contract(report, instance, declared)
         await _check_conversion(report, instance, raw_events)
     finally:
+        await _shutdown_adapter(instance)
         _cancel_new_tasks(task_before)
 
     return report.raise_for_failures()
+
+
+async def _shutdown_adapter(instance: Any) -> None:
+    """尽力关闭探针实例，避免未启动实例的注册残留污染后续检查"""
+    shutdown = getattr(instance, "shutdown", None)
+    if not callable(shutdown):
+        return
+    try:
+        await asyncio.wait_for(shutdown(), timeout=CALL_TIMEOUT)
+    except Exception:
+        pass
 
 
 def _instantiate_adapter(cls: type) -> Any:
