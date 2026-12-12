@@ -7,12 +7,30 @@ OneBot12 事件与消息段不变量
 
 from __future__ import annotations
 
+from functools import cache
 from typing import Any
 
 EVENT_TYPES = frozenset({"meta", "message", "notice", "request"})
 MEDIA_SEGMENT_TYPES = frozenset(
     {"image", "voice", "video", "file", "record", "audio"}
 )
+
+
+@cache
+def sdk_event_schema_has_sub_type() -> bool:
+    """
+    当前 SDK 的事件基座是否含 ``sub_type``（2.9 起）
+
+    以框架自带 BaseConverter 的 ``build_base_event`` 产物为准，探测失败时
+    按不含处理（避免旧版腿误报）。
+    """
+    try:
+        from ErisPulse.Core.Bases.converter import BaseConverter
+
+        probe = BaseConverter("conformance").build_base_event({}, "")
+    except Exception:
+        return False
+    return "sub_type" in probe
 
 
 def validate_event(event: Any) -> list[str]:
@@ -24,11 +42,10 @@ def validate_event(event: Any) -> list[str]:
     """
     if not isinstance(event, dict):
         return [f"converted event is not a dict: {type(event).__name__}"]
-    problems: list[str] = [
-        f"missing field {key!r}"
-        for key in ("id", "time", "type", "detail_type", "sub_type", "platform")
-        if key not in event
-    ]
+    required = ["id", "time", "type", "detail_type", "platform"]
+    if sdk_event_schema_has_sub_type():
+        required.append("sub_type")
+    problems: list[str] = [f"missing field {key!r}" for key in required if key not in event]
     if isinstance(event.get("id"), (int, float)):
         problems.append("field 'id' must be a string")
     time_value = event.get("time")
@@ -39,7 +56,7 @@ def validate_event(event: Any) -> list[str]:
         problems.append(f"field 'type' must be one of {sorted(EVENT_TYPES)}, got {event_type!r}")
     if not isinstance(event.get("detail_type"), str) or not event.get("detail_type"):
         problems.append("field 'detail_type' must be a non-empty string")
-    if not isinstance(event.get("sub_type"), str):
+    if "sub_type" in event and not isinstance(event.get("sub_type"), str):
         problems.append("field 'sub_type' must be a string")
 
     self_info = event.get("self")

@@ -15,7 +15,7 @@ from typing import Any
 
 from .._compat import HAS_FILE_MODEL
 from ._entrypoints import ADAPTER_GROUP, entry_points_for_group, resolve_component
-from ._events import media_segments, validate_event
+from ._events import media_segments, sdk_event_schema_has_sub_type, validate_event
 from ._guards import OutboundGuard
 from ._report import ContractReport
 from ._schema import check_config_class
@@ -517,14 +517,17 @@ async def _check_conversion(
         return
     base = builder({}, "")
     problems = []
-    for key in ("id", "time", "sub_type", "platform", "self"):
+    required_keys = ["id", "time", "platform", "self"]
+    if sdk_event_schema_has_sub_type():
+        required_keys.append("sub_type")
+    for key in required_keys:
         if key not in base:
             problems.append(f"base event missing field {key!r}")
     if not isinstance(base.get("id"), str):
         problems.append("base event 'id' must be a string")
     if not isinstance(base.get("time"), (int, float)):
         problems.append("base event 'time' must be numeric")
-    if not isinstance(base.get("sub_type"), str):
+    if "sub_type" in base and not isinstance(base.get("sub_type"), str):
         problems.append("base event 'sub_type' must be a string")
     if not isinstance(base.get("self"), dict):
         problems.append("base event 'self' must be an object")
