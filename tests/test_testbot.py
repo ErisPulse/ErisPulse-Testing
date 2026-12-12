@@ -327,7 +327,11 @@ class TestDispatchTrace:
         await bot.dispatch(create_command_event("tr_cd"))
         trace = await bot.dispatch(create_command_event("tr_cd"))
         trace.assert_dropped()
-        assert "cooldown" in trace.explain()
+        # 判定记录为机器可读 stage（explain() 文案随当前语言本地化，不绑定措辞）
+        cooldown_steps = trace.steps("cooldown")
+        assert cooldown_steps and cooldown_steps[-1]["verdict"] == "dropped"
+        assert cooldown_steps[-1]["params"]["command"] == "tr_cd"
+        assert "✗" in trace.explain()
 
     async def test_passed_through_trace(self, bot):
         trace = await bot.dispatch(create_message_event("普通聊天"))
